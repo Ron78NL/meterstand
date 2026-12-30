@@ -130,6 +130,8 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
   text-transform:uppercase;color:var(--ink-2);margin:18px 0 6px;padding-top:14px;border-top:1px solid var(--line-soft)}
 .subhead:first-of-type{margin-top:4px;padding-top:0;border-top:0}
 .tiles{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:0 0 14px}
+.tiles.vier{grid-template-columns:1fr 1fr}
+.tiles.vier .tile .big{font-size:clamp(16px,5.4vw,22px)}
 .tile{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:11px 9px 10px;overflow:hidden;
   text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:border-color .15s,transform .1s}
 .tile:active{transform:scale(.975)}
@@ -194,6 +196,9 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
         </button>
         <button class="tile" id="t-piek" onclick="openDetail('piek')">
           <span class="cap">Maandpiek</span><span class="big num" id="k-piek">&ndash;</span><span class="sm" id="k-piek-s">&nbsp;</span>
+        </button>
+        <button class="tile" id="t-zon" onclick="openDetail('zon')" hidden>
+          <span class="cap">Zon</span><span class="big num" id="k-zon">&ndash;</span><span class="sm" id="k-zon-s">&nbsp;</span>
         </button>
       </div>
 
@@ -268,6 +273,13 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
       <label class="f"><span>Water <em>m&sup3;</em></span><input id="i-water" inputmode="decimal" placeholder="m&sup3;"></label>
       <label class="f" id="in-gas"><span>Gas <em>m&sup3;</em></span><input id="i-gas" inputmode="decimal" placeholder="m&sup3;"></label>
       <label class="f"><span>Maandpiek <em>kW &mdash; code 1.6.0, optioneel</em></span><input id="i-piek" inputmode="decimal" placeholder="kW"></label>
+      <div id="in-zon" hidden>
+        <div class="two">
+          <label class="f"><span>Teruggeleverd dag <em>2.8.1</em></span><input id="i-idag" inputmode="decimal" placeholder="kWh"></label>
+          <label class="f"><span>Teruggeleverd nacht <em>2.8.2</em></span><input id="i-inacht" inputmode="decimal" placeholder="kWh"></label>
+        </div>
+        <label class="f"><span>Omvormer totaal <em>kWh &mdash; uit de SUN2000-app</em></span><input id="i-pv" inputmode="decimal" placeholder="kWh"></label>
+      </div>
       <button class="btn" onclick="saveReading()">Opslaan</button>
       <div id="in-prev" class="hint" style="margin-top:14px"></div>
     </div>
@@ -336,6 +348,19 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
       <div id="s-gasbox">
         <label class="f"><span>Prijs <em>&euro;/m&sup3;</em></span><input id="s-pgas" inputmode="decimal"></label>
         <label class="f"><span>Vaste kosten <em>&euro; per jaar</em></span><input id="s-gvast" inputmode="decimal"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Zonnepanelen</h3>
+      <div class="seg">
+        <div id="pill-zonon" onclick="setZon(true)">Meetellen</div>
+        <div id="pill-zonoff" onclick="setZon(false)">Overslaan</div>
+      </div>
+      <div id="s-zonbox">
+        <label class="f"><span>Injectievergoeding <em>&euro; per teruggeleverde kWh</em></span><input id="s-pinj" inputmode="decimal"></label>
+        <label class="f"><span>Vermogen van je installatie <em>kWp, alleen ter info</em></span><input id="s-pvkwp" inputmode="decimal"></label>
+        <p class="hint">Het Vlaamse marktgemiddelde ligt rond &euro;&nbsp;0,044 per kWh. Staat er in je contract een ander tarief, vul dat dan hier in.</p>
       </div>
     </div>
 
@@ -416,7 +441,8 @@ const DEF={elecMode:'dual',pDag:0.339,pNacht:0.300,pEnkel:0.325,
            pWater:6.50,wVast:21,gasOn:true,pGas:1.16,gVast:155,ip:'',
            vsE:68,vsG:69,vsW:242,vsWper:3,afrekM:8,
            eEnDag:0.2128,eEnNacht:0.1738,eEnEnkel:0.1966,gEn:0.895,
-           kortE:36,kortG:35,eenmE:115,eenmG:55,promoTot:'2027-08-31'};
+           kortE:36,kortG:35,eenmE:115,eenmG:55,promoTot:'2027-08-31',
+           zonOn:false,pInj:0.044,pvKwp:4.0};
 const SEED=[
  {ts:new Date('2026-08-31T12:00:00').getTime(),dag:210,nacht:289,enkel:null,water:6,gas:280,piek:null},
  {ts:new Date('2026-09-30T23:00:00').getTime(),dag:null,nacht:null,enkel:null,water:null,gas:null,piek:3.616},
@@ -560,6 +586,76 @@ function reeks(k){
   }
   return out;
 }
+
+/* ================= zonnepanelen ================= */
+function injOf(r){
+  if((r.iDag??null)===null&&(r.iNacht??null)===null) return null;
+  return (r.iDag||0)+(r.iNacht||0);
+}
+// reeks van injectie- en opbrengstperiodes tussen opeenvolgende standen
+function zonReeks(){
+  const rs=S.readings.filter(r=>injOf(r)!==null||(r.pv??null)!==null).sort((x,y)=>x.ts-y.ts), out=[];
+  for(let i=1;i<rs.length;i++){
+    const a=rs[i-1],b=rs[i],days=(b.ts-a.ts)/DAY; if(days<=0) continue;
+    const ia=injOf(a), ib=injOf(b);
+    const inj=(ia!==null&&ib!==null)?Math.max(0,ib-ia):null;
+    const prod=((a.pv??null)!==null&&(b.pv??null)!==null)?Math.max(0,b.pv-a.pv):null;
+    const zelf=(prod!==null&&inj!==null)?Math.max(0,prod-inj):null;
+    const tarief=S.set.elecMode==='dual'?S.set.pDag:S.set.pEnkel;
+    const opbrengst=(inj!==null?inj*S.set.pInj:0)+(zelf!==null?zelf*tarief:0);
+    out.push({from:a.ts,to:b.ts,days,inj,prod,zelf,opbrengst,perDay:opbrengst/days});
+  }
+  return out;
+}
+function zonLaatste(){const a=zonReeks();return a.length?a[a.length-1]:null}
+function zonTotaal(){
+  const a=zonReeks();
+  if(!a.length) return null;
+  const t={inj:0,prod:0,zelf:0,opbrengst:0,van:a[0].from,tot:a[a.length-1].to,heeftProd:false};
+  for(const o of a){
+    t.inj+=o.inj||0; t.prod+=o.prod||0; t.zelf+=o.zelf||0; t.opbrengst+=o.opbrengst;
+    if(o.prod!==null) t.heeftProd=true;
+  }
+  return t;
+}
+// Aandeel dat een gezin zonder thuisbatterij doorgaans zelf opgebruikt.
+// Wie overdag weg is zit rond 30%; de rest gaat naar het net.
+const ZELF_LAAG=0.30;
+// Met je zware toestellen bewust overdag laten draaien haal je een stuk meer,
+// maar zonder thuisbatterij loopt het niet veel verder dan de helft.
+const ZELF_HOOG=0.55;
+// Verwachte jaaropbrengst. De opwekking mag je met het seizoenprofiel doortrekken,
+// de verhouding zelfverbruik niet: in december gebruik je alles op, in juni lang niet.
+function zonJaar(){
+  const x=zonLaatste(); if(!x||!(x.prod!==null||x.inj!==null)) return null;
+  const deel=seizoenDeel(x.from,x.to,'zon');
+  if(!(deel>0.004)) return null;
+  const tarief=S.set.elecMode==='dual'?S.set.pDag:S.set.pEnkel;
+  const prod=x.prod!==null?x.prod/deel:null;
+  const injRaw=(x.inj||0)/deel;
+  const r={deel,prod,inj:injRaw,gemeten:x.days,band:null};
+  if(prod!==null&&prod>0){
+    const waarde=f=>prod*f*tarief+prod*(1-f)*S.set.pInj;
+    r.band={laag:waarde(ZELF_LAAG),hoog:waarde(ZELF_HOOG),fLaag:ZELF_LAAG,fHoog:ZELF_HOOG};
+  }
+  return r;
+}
+// Injectievergoeding voor op je afrekening. Ken ik je opwekking, dan reken ik
+// voorzichtig: veel zelf opgebruikt, dus weinig teruggeleverd en een kleine credit.
+// Zo valt de afrekening eerder mee dan tegen.
+function injJaar(){
+  const j=zonJaar();
+  if(j&&j.prod!==null&&j.prod>0){
+    const kwh=j.prod*(1-ZELF_HOOG);
+    return {kwh,euro:kwh*S.set.pInj,deel:j.deel,viaProd:true};
+  }
+  const a=zonReeks().filter(o=>o.inj!==null);
+  if(!a.length) return null;
+  const x=a[a.length-1], deel=seizoenDeel(x.from,x.to,'zon');
+  if(!(deel>0.004)) return null;
+  return {kwh:x.inj/deel,euro:x.inj/deel*S.set.pInj,deel,viaProd:false};
+}
+
 function laatste(k){const a=reeks(k);return a.length?a[a.length-1]:null}
 function vorige(k){const a=reeks(k);return a.length>1?a[a.length-2]:null}
 function perDagTotaal(){return KEYS().reduce((s,k)=>s+(laatste(k)?laatste(k).perDay:0),0)}
@@ -612,7 +708,8 @@ function barChart(box,vals,fmt,hue,H){
 const SEIZ={
   gas:[.150,.135,.110,.080,.045,.022,.015,.018,.040,.085,.125,.175],
   elec:[.095,.088,.088,.078,.075,.070,.072,.072,.078,.088,.095,.101],
-  water:[.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0837]
+  water:[.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0833,.0837],
+  zon:[.023,.040,.078,.112,.132,.138,.138,.122,.095,.064,.033,.025]
 };
 const dimOf=(y,m)=>new Date(y,m+1,0).getDate();
 // welk deel van een heel jaar dekt deze periode, volgens het seizoenprofiel
@@ -664,7 +761,7 @@ function kortingVan(k,j){
   return 0;
 }
 function afrekening(){
-  const r={regels:[],kost:0,korting:0,nu:0,betaald:0,saldo:0,saldoNa:0,compleet:true,mist:[]};
+  const r={regels:[],kost:0,korting:0,injectie:0,nu:0,betaald:0,saldo:0,saldoNa:0,compleet:true,mist:[]};
   for(const k of KEYS()){
     const j=jaarRaming(k), vs=S.set[VS[k]], perJaar=vsPerJaar(k);
     // enkel meetellen wat aan beide kanten bekend is, anders liegt het saldo
@@ -673,9 +770,12 @@ function afrekening(){
     else { r.compleet=false; r.mist.push(k); }
     r.regels.push({k,raming:j,vs,perJaar,per:vsPer(k),korting:kort});
   }
-  r.nu=r.kost-r.korting;
+  const ij=S.set.zonOn?injJaar():null;
+  r.injectie=ij?ij.euro:0;
+  r.injKwh=ij?ij.kwh:0;
+  r.nu=r.kost-r.korting-r.injectie;
   r.saldo=r.nu-r.betaald;
-  r.saldoNa=r.kost-r.betaald;
+  r.saldoNa=r.kost-r.injectie-r.betaald;
   return r;
 }
 function maandenTotAfrek(){
@@ -773,14 +873,31 @@ function renderTegels(){
   tP.className='tile'+(kw>4?' warn':'');
   document.getElementById('k-piek').textContent=num(kw,2)+' kW';
   document.getElementById('k-piek-s').textContent=ps.length?eur(kw*S.set.capTarief)+' per jaar':'nog geen meting';
+
+  const tZ=document.getElementById('t-zon');
+  document.querySelector('.tiles').classList.toggle('vier',!!S.set.zonOn);
+  tZ.hidden=!S.set.zonOn;
+  if(S.set.zonOn){
+    const t=zonTotaal(), j=zonJaar();
+    tZ.className='tile'+(t&&t.opbrengst>0?' good':'');
+    if(t&&t.opbrengst>0){
+      document.getElementById('k-zon').textContent='\u20AC'+num(Math.round(t.opbrengst),0);
+      document.getElementById('k-zon-s').textContent=(j&&j.band)
+        ? 'ruim \u20AC'+num(Math.round(j.band.laag),0)+' per jaar'
+        : num(t.inj,1)+' kWh teruggeleverd';
+    }else{
+      document.getElementById('k-zon').textContent='\u2013';
+      document.getElementById('k-zon-s').textContent='vul twee standen in';
+    }
+  }
 }
 
 /* ================= detailschermen ================= */
-const TITELS={afrek:'Je jaarafrekening',sluip:'Sluipverbruik',piek:'Maandpiek'};
+const TITELS={afrek:'Je jaarafrekening',sluip:'Sluipverbruik',piek:'Maandpiek',zon:'Je zonnepanelen'};
 function openDetail(w){
   document.getElementById('sh-title').textContent=TITELS[w]||'';
   document.getElementById('sh-body').innerHTML=
-    w==='afrek'?detailAfrek():w==='sluip'?detailSluip():detailPiek();
+    w==='afrek'?detailAfrek():w==='sluip'?detailSluip():w==='zon'?detailZon():detailPiek();
   document.getElementById('sheet').classList.add('on');
   document.getElementById('sheet').scrollTop=0;
   if(w==='sluip') tekenSluipBalkjes();
@@ -795,6 +912,9 @@ function detailAfrek(){
     h+='<div class="hero" style="padding:4px 0 18px"><div class="lbl">'+(a.saldo>=0?'Verwacht bij te betalen':'Verwacht terug te krijgen')+'</div>'+
        '<div class="big num" style="font-size:clamp(40px,12vw,58px);color:var('+(a.saldo>=0?'--up':'--down')+')">'+teken+abs+'</div>'+
        '<div class="sub">over een vol jaar</div></div>';
+    if(a.injectie>0){
+      h+='<div class="kv"><span>Waarvan injectievergoeding<span class="qt">'+num(a.injKwh,0)+' kWh teruggeleverd per jaar</span></span><b class="num" style="color:var(--down)">−'+eur(a.injectie)+'</b></div>';
+    }
     if(a.korting>0){
       h+='<div class="kv"><span>Waarvan welkomstkorting<span class="qt">eerste contractjaar, tot '+dmy(Date.parse(S.set.promoTot))+'</span></span><b class="num" style="color:var(--down)">\u2212'+eur(a.korting)+'</b></div>';
       h+='<div class="kv"><span>Zelfde verbruik zonder korting</span><b class="num">'+(a.saldoNa>=0?'+':'\u2212')+eur(Math.abs(a.saldoNa))+'<span class="qt">vanaf je tweede contractjaar</span></b></div>';
@@ -836,6 +956,17 @@ function detailAfrek(){
     } else h+='<div class="kv"><span>Voorschot</span><b>niet ingevuld</b></div>';
   }
   h+='</div>';
+
+  if(S.set.zonOn){
+    h+='<div class="subhead"><i style="background:var(--down)"></i>Zon</div>';
+    if(a.injectie>0)
+      h+='<div class="kv"><span>Verwacht teruggeleverd</span><b class="num">'+num(a.injKwh,0)+' kWh</b></div>'+
+         '<div class="kv"><span>Injectievergoeding<span class="qt">'+eur(S.set.pInj)+' per kWh</span></span><b class="num" style="color:var(--down)">−'+eur(a.injectie)+'</b></div>';
+    else h+='<div class="kv"><span>Nog te weinig injectiemetingen</span><b>–</b></div>';
+    if(a.injectie>0)
+      h+='<p class="hint" style="margin-top:10px">Voorzichtig gerekend. En er zit nog een meevaller in: je verbruikscijfers komen uit de winter, '+
+         'toen je panelen bijna niets deden. Vanaf maart drukken ze je afname omlaag en wordt je werkelijke stroomkost lager dan hierboven staat.</p>';
+  }
 
   h+='<div class="card"><h3>Hoe ik dit bereken</h3>'+
      '<div class="kv"><span>Afrekening verwacht</span><b>over ongeveer '+m+' maand'+(m>1?'en':'')+'</b></div>'+
@@ -930,6 +1061,58 @@ function meetStap(){
   S.meet.stappen.push({naam:n,w}); save(); openDetail('sluip'); toast('Genoteerd');
 }
 function meetReset(){ S.meet={basis:null,stappen:[]}; save(); openDetail('sluip'); }
+
+function detailZon(){
+  const t=zonTotaal(), j=zonJaar(), x=zonLaatste();
+  const tarief=S.set.elecMode==='dual'?S.set.pDag:S.set.pEnkel;
+  if(!t||!x){
+    return '<div class="card"><h3>Nog niets te rekenen</h3>'+
+      '<p class="hint">Vul bij <b>Invoeren</b> twee keer je injectiestanden in \u2014 code <b>2.8.1</b> en <b>2.8.2</b> op je meter, of plak de uitlezing van je P1 Meter. '+
+      'Zodra er twee metingen zijn, reken ik je opbrengst uit.</p>'+
+      '<p class="hint">Vul er ook de <b>totale opbrengst</b> van je omvormer bij in. Dan weet ik hoeveel je zelf opgebruikt hebt, en dat is het stuk waar het geld zit.</p></div>';
+  }
+  let h='<div class="card"><h3>Wat je panelen opbrachten</h3>'+
+    '<div class="kv"><span>Gemeten over<span class="qt">'+dm(t.van)+' tot '+dm(t.tot)+'</span></span><b class="num">'+num((t.tot-t.van)/DAY,0)+' dagen</b></div>';
+  if(t.heeftProd)
+    h+='<div class="kv"><span>Opgewekt<span class="qt">volgens je omvormer</span></span><b class="num">'+num(t.prod,1)+' kWh</b></div>'+
+       '<div class="kv"><span>Zelf opgebruikt<span class="qt">'+eur(tarief)+' per kWh bespaard</span></span><b class="num" style="color:var(--down)">'+num(t.zelf,1)+' kWh</b></div>';
+  h+='<div class="kv"><span>Teruggeleverd<span class="qt">'+eur(S.set.pInj)+' per kWh</span></span><b class="num">'+num(t.inj,1)+' kWh</b></div>'+
+     '<div class="kv tot"><span>Samen waard</span><b class="num" style="color:var(--down)">'+eur(t.opbrengst)+'</b></div></div>';
+
+  if(j&&j.prod!==null){
+    h+='<div class="card"><h3>Op jaarbasis</h3>'+
+      '<p class="hint">Je meting beslaat '+num(j.gemeten,0)+' dagen in de donkerste weken van het jaar. '+
+      'Met het seizoen meegewogen komt dat neer op ongeveer '+num(j.prod,0)+' kWh opwekking per jaar'+
+      (S.set.pvKwp>0?' \u2014 normaal voor '+num(S.set.pvKwp,1)+' kWp'+'.':'.')+'</p>'+
+      '<div class="kv"><span>Verwacht opgewekt</span><b class="num">'+num(j.prod,0)+' kWh<span class="qt">per jaar</span></b></div>';
+    if(j.band){
+      h+='<div class="kv"><span>Waard zonder erop te letten<span class="qt">'+num(j.band.fLaag*100,0)+'% zelf opgebruikt</span></span><b class="num" style="color:var(--down)">'+eur(j.band.laag)+'</b></div>'+
+         '<div class="kv tot"><span>Waard met je was overdag<span class="qt">'+num(j.band.fHoog*100,0)+'% zelf opgebruikt</span></span><b class="num" style="color:var(--down)">'+eur(j.band.hoog)+'</b></div>';
+    }
+    h+='<p class="hint" style="margin-top:12px"><b>Waarom een marge en geen bedrag?</b> Nu gebruik je bijna alles zelf op: je panelen maken een paar kWh per dag en je huis verbruikt er veel meer. '+
+      'In juni maken ze het viervoudige terwijl jullie overdag weg zijn, en gaat een groot deel naar het net voor '+eur(S.set.pInj)+' per kWh. '+
+      'Die verhouding doortrekken naar een heel jaar zou je een veel te mooi cijfer geven, dus reken ik met wat een gezin zonder thuisbatterij haalt: '+
+      'rond '+num(j.band.fLaag*100,0)+'% als je er niets voor doet, tot ongeveer '+num(j.band.fHoog*100,0)+'% als je je zware toestellen overdag laat draaien. '+
+      'Het verschil tussen die twee is '+eur(j.band.hoog-j.band.laag)+' per jaar, en dat bepaal je dus zelf.</p>'+
+      '<p class="hint">Vanaf maart wordt deze schatting snel betrouwbaarder. Vul elke maand even je standen in.</p></div>';
+  }
+
+  if(t.heeftProd&&t.prod>0){
+    const pct=t.zelf/t.prod*100;
+    h+='<div class="card"><h3>Hoeveel je zelf opgebruikt</h3>'+
+      '<div class="meter"><div class="track"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div></div>'+
+      '<div class="axis" style="margin-top:22px"><span>'+num(pct,0)+'% zelf</span><span>'+num(100-pct,0)+'% terug naar het net</span></div>'+
+      '<p class="hint" style="margin-top:12px">Zelf opgebruiken is '+num(tarief/Math.max(0.001,S.set.pInj),0)+' keer meer waard dan terugleveren. '+
+      'Elke kilowattuur die je naar het net stuurt levert '+eur(S.set.pInj)+' op; diezelfde kilowattuur zelf gebruiken bespaart je '+eur(tarief)+'. '+
+      'Zet je was, vaatwas en droogkast dus overdag aan.</p></div>';
+  }else{
+    h+='<div class="card"><h3>Eén cijfer ontbreekt nog</h3>'+
+      '<p class="hint">Ik weet wel wat je teruggeleverd hebt, maar niet wat je panelen in totaal opgewekt hebben. Dat verschil is precies wat je zelf opgebruikt hebt, en dat is '+
+      num(tarief/Math.max(0.001,S.set.pInj),0)+' keer meer waard dan teruglevering.</p>'+
+      '<p class="hint">Lees in de SUN2000-app de <b>totale opbrengst</b> af en vul die bij je volgende meting in.</p></div>';
+  }
+  return h;
+}
 
 function detailPiek(){
   const ps=pieken(), kw=piekKw(), schaal=Math.max(6,Math.ceil(kw*1.35));
@@ -1047,15 +1230,17 @@ function prepInput(){
   document.getElementById('in-dual').hidden=S.set.elecMode!=='dual';
   document.getElementById('in-single').hidden=S.set.elecMode==='dual';
   document.getElementById('in-gas').hidden=!S.set.gasOn;
+  document.getElementById('in-zon').hidden=!S.set.zonOn;
   const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset());
   document.getElementById('i-date').value=d.toISOString().slice(0,10);
-  ['i-dag','i-nacht','i-enkel','i-water','i-gas','i-piek'].forEach(k=>document.getElementById(k).value='');
+  ['i-dag','i-nacht','i-enkel','i-water','i-gas','i-piek','i-idag','i-inacht','i-pv'].forEach(k=>document.getElementById(k).value='');
   p1Vul();
   const rs=[...S.readings].sort((a,b)=>b.ts-a.ts), p=document.getElementById('in-prev');
   if(rs.length){
     const r=rs[0], e=elecOf(r);
     p.innerHTML='Vorige stand ('+dmy(r.ts)+'): '+(e!==null?'<b>'+num(e,1)+' kWh</b>':'')+
       ((r.water??null)!==null?' &middot; <b>'+num(r.water,2)+' m³</b> water':'')+
+      (S.set.zonOn&&injOf(r)!==null?' &middot; <b>'+num(injOf(r),1)+' kWh</b> terug':'')+
       (S.set.gasOn&&(r.gas??null)!==null?' &middot; <b>'+num(r.gas,1)+' m³</b> gas':'')+
       '<br>De nieuwe standen moeten hóger zijn dan deze.';
   } else p.innerHTML='Dit wordt je eerste meting.';
@@ -1064,18 +1249,26 @@ function saveReading(){
   const dv=document.getElementById('i-date').value;
   if(!dv){toast('Kies een datum');return}
   const ts=new Date(dv+'T12:00:00').getTime();
-  const r={ts,dag:null,nacht:null,enkel:null,water:null,gas:null,piek:null};
+  const r={ts,dag:null,nacht:null,enkel:null,water:null,gas:null,piek:null,iDag:null,iNacht:null,pv:null};
   if(S.set.elecMode==='dual'){ r.dag=parseN(document.getElementById('i-dag').value); r.nacht=parseN(document.getElementById('i-nacht').value); }
   else r.enkel=parseN(document.getElementById('i-enkel').value);
   r.water=parseN(document.getElementById('i-water').value);
   if(S.set.gasOn) r.gas=parseN(document.getElementById('i-gas').value);
   r.piek=parseN(document.getElementById('i-piek').value);
-  if(elecOf(r)===null&&r.water===null&&r.gas===null&&r.piek===null){toast('Vul minstens iets in');return}
+  if(S.set.zonOn){
+    r.iDag=parseN(document.getElementById('i-idag').value);
+    r.iNacht=parseN(document.getElementById('i-inacht').value);
+    r.pv=parseN(document.getElementById('i-pv').value);
+  }
+  if(elecOf(r)===null&&r.water===null&&r.gas===null&&r.piek===null&&injOf(r)===null&&r.pv===null){toast('Vul minstens iets in');return}
   const prev=S.readings.filter(x=>x.ts<ts).sort((a,b)=>b.ts-a.ts)[0];
   if(prev){
     const pe=elecOf(prev), ne=elecOf(r);
     if(pe!==null&&ne!==null&&ne<pe){toast('Stroomstand is lager dan vorige keer');return}
     if((prev.water??null)!==null&&r.water!==null&&r.water<prev.water){toast('Waterstand is lager dan vorige keer');return}
+    const pi=injOf(prev), ni=injOf(r);
+    if(pi!==null&&ni!==null&&ni<pi){toast('Injectiestand is lager dan vorige keer');return}
+    if((prev.pv??null)!==null&&r.pv!==null&&r.pv<prev.pv){toast('Omvormerstand is lager dan vorige keer');return}
   }
   S.readings=S.readings.filter(x=>x.ts!==ts); S.readings.push(r); save();
   toast('Opgeslagen'); render(); go('nu');
@@ -1103,6 +1296,8 @@ function p1Plak(){
         tot=g('total_power_import_kwh','energy_import_kwh'),
         gas=g('total_gas_m3','gas_m3'),
         water=g('total_liter_m3','water_m3'),
+        iDag=g('total_power_export_t1_kwh','energy_export_t1_kwh'),
+        iNacht=g('total_power_export_t2_kwh','energy_export_t2_kwh'),
         inj=g('total_power_export_kwh','energy_export_kwh');
   const zet=(id,v,n)=>{ if(v===null) return false; document.getElementById(id).value=String(num(v,n)); return true; };
   const ok=[];
@@ -1112,11 +1307,21 @@ function p1Plak(){
   } else if(zet('i-enkel',tot!==null?tot:((dag||0)+(nacht||0)),3)) ok.push('stroom');
   if(S.set.gasOn&&zet('i-gas',gas,3)) ok.push('gas');
   if(zet('i-water',water,3)) ok.push('water');
+  if(S.set.zonOn){
+    if(zet('i-idag',iDag,3)) ok.push('teruggeleverd dag');
+    if(zet('i-inacht',iNacht,3)) ok.push('teruggeleverd nacht');
+    if(iDag===null&&iNacht===null&&zet('i-idag',inj,3)) ok.push('teruggeleverd');
+  }
   if(!ok.length){ toast('Geen meterstanden gevonden'); uit.innerHTML='In deze tekst staan geen standen die ik herken. Kopieer de volledige pagina, niet alleen een stukje.'; return; }
   const d2=new Date(); d2.setMinutes(d2.getMinutes()-d2.getTimezoneOffset());
   document.getElementById('i-date').value=d2.toISOString().slice(0,10);
   let h='Ingevuld: '+ok.join(', ')+'. Controleer en druk op Opslaan.';
-  if(inj!==null) h+='<br>Geïnjecteerd volgens je meter: <b>'+num(inj,3)+' kWh</b>.';
+  const injTot=inj!==null?inj:((iDag!==null||iNacht!==null)?(iDag||0)+(iNacht||0):null);
+  if(injTot!==null){
+    h+='<br>Teruggeleverd volgens je meter: <b>'+num(injTot,3)+' kWh</b>.';
+    if(!S.set.zonOn) h+=' Zet <b>Zonnepanelen</b> aan bij Instellingen, dan reken ik dat mee.';
+    else h+=' Vul er de totale opbrengst van je omvormer bij, dan weet ik ook wat je zelf opgebruikt hebt.';
+  }
   const v=[g('active_voltage_l1_v'),g('active_voltage_l2_v'),g('active_voltage_l3_v')].filter(x=>x!==null);
   if(v.length===3&&v.filter(x=>x<50).length===1) h+='<br>Eén fase meet 0 V. Dat is normaal bij een tweefasige aansluiting.';
   uit.innerHTML=h;
@@ -1126,10 +1331,13 @@ function p1Plak(){
 /* ================= instellingen ================= */
 function setMode(m){S.set.elecMode=m;fillSettings()}
 function setGas(v){S.set.gasOn=v;fillSettings()}
+function setZon(v){S.set.zonOn=v;fillSettings()}
 function fillSettings(){
   const s=S.set, t=(id,on)=>document.getElementById(id).classList.toggle('on',on);
   t('pill-dual',s.elecMode==='dual'); t('pill-single',s.elecMode!=='dual');
   t('pill-gason',s.gasOn); t('pill-gasoff',!s.gasOn);
+  t('pill-zonon',s.zonOn); t('pill-zonoff',!s.zonOn);
+  document.getElementById('s-zonbox').hidden=!s.zonOn;
   document.getElementById('s-dual').hidden=s.elecMode!=='dual';
   document.getElementById('s-single').hidden=s.elecMode==='dual';
   document.getElementById('s-gasbox').hidden=!s.gasOn;
@@ -1137,6 +1345,7 @@ function fillSettings(){
   const set=(id,v)=>document.getElementById(id).value=(v===null||v===undefined)?'':String(v).replace('.',',');
   set('s-pdag',s.pDag);set('s-pnacht',s.pNacht);set('s-penkel',s.pEnkel);set('s-evast',s.eVast);
   set('s-cap',s.capTarief);set('s-piekterug',s.piekTerug);
+  set('s-pinj',s.pInj);set('s-pvkwp',s.pvKwp);
   set('s-pwater',s.pWater);set('s-wvast',s.wVast);set('s-pgas',s.pGas);set('s-gvast',s.gVast);
   set('s-vse',s.vsE);set('s-vsg',s.vsG);set('s-vsw',s.vsW);
   document.getElementById('s-vswper').value=String(s.vsWper||1);
@@ -1151,6 +1360,7 @@ function saveSettings(){
   const g=id=>parseN(document.getElementById(id).value), s=S.set;
   s.pDag=g('s-pdag')??s.pDag; s.pNacht=g('s-pnacht')??s.pNacht; s.pEnkel=g('s-penkel')??s.pEnkel;
   s.eVast=g('s-evast')??s.eVast; s.capTarief=g('s-cap')??s.capTarief; s.piekTerug=g('s-piekterug')??s.piekTerug;
+  s.pInj=g('s-pinj')??s.pInj; s.pvKwp=g('s-pvkwp')??s.pvKwp;
   s.pWater=g('s-pwater')??s.pWater; s.wVast=g('s-wvast')??s.wVast;
   s.pGas=g('s-pgas')??s.pGas; s.gVast=g('s-gvast')??s.gVast;
   s.vsE=g('s-vse'); s.vsG=g('s-vsg'); s.vsW=g('s-vsw');
