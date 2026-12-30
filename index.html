@@ -352,6 +352,22 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
     </div>
 
     <div class="card">
+      <h3>Weercorrectie op gas</h3>
+      <div class="seg">
+        <div id="pill-weeron" onclick="setWeer(true)">Aan</div>
+        <div id="pill-weeroff" onclick="setWeer(false)">Uit</div>
+      </div>
+      <div id="s-weerbox">
+        <div class="two">
+          <label class="f"><span>Breedtegraad</span><input id="s-lat" inputmode="decimal"></label>
+          <label class="f"><span>Lengtegraad</span><input id="s-lon" inputmode="decimal"></label>
+        </div>
+        <p class="hint">Je gasverbruik hangt af van hoe koud het buiten was, niet van de kalender. Staat dit aan, dan haalt de app de daggemiddelden van je meetperiode op en rekent je gasraming om naar een gemiddelde winter. Er gaan alleen je co&ouml;rdinaten en de datums naar de weerdienst, verder niets.</p>
+        <p class="hint" id="s-weerstand">&nbsp;</p>
+      </div>
+    </div>
+
+    <div class="card">
       <h3>Zonnepanelen</h3>
       <div class="seg">
         <div id="pill-zonon" onclick="setZon(true)">Meetellen</div>
@@ -442,7 +458,8 @@ const DEF={elecMode:'dual',pDag:0.339,pNacht:0.300,pEnkel:0.325,
            vsE:68,vsG:69,vsW:242,vsWper:3,afrekM:8,
            eEnDag:0.2128,eEnNacht:0.1738,eEnEnkel:0.1966,gEn:0.895,
            kortE:36,kortG:35,eenmE:115,eenmG:55,promoTot:'2027-08-31',
-           zonOn:false,pInj:0.0455,pvKwp:4.0};
+           zonOn:false,pInj:0.0455,pvKwp:4.0,
+           weerOn:true,lat:51.19,lon:3.21};
 const SEED=[
  {ts:new Date('2026-08-31T12:00:00').getTime(),dag:210,nacht:289,enkel:null,water:6,gas:280,piek:null},
  {ts:new Date('2026-09-30T23:00:00').getTime(),dag:null,nacht:null,enkel:null,water:null,gas:null,piek:3.616},
@@ -585,6 +602,59 @@ function reeks(k){
     out.push({k,from:a.ts,to:b.ts,days,qty,cost,perDay:cost/days,dag,nacht,enkel});
   }
   return out;
+}
+
+/* ================= graaddagen =================
+Verwarmen volgt het verschil tussen binnen en buiten, niet de kalender.
+Meet je in een zachte maand, dan lijkt je jaarverbruik te laag. Daarom zet ik
+je gemeten periode om naar graaddagen en vergelijk ik die met wat voor diezelfde
+dagen normaal is. De verhouding corrigeert de gasraming.
+Normalen: KMI Ukkel, referentieperiode 1991-2020, maandgemiddelden in graden. */
+const NORM=[3.9,4.4,7.2,10.3,13.7,16.6,18.8,18.5,15.3,11.5,7.3,4.3];
+const BASIS=15;  // stookgrens: onder 15 graden gaat de verwarming aan
+let WEER={ok:false,bezig:false,fout:false,factor:1,gemeten:0,normaal:0,dagen:0};
+
+const isoDag=t=>{const d=new Date(t);return new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+
+async function haalDagTemps(van,tot){
+  const cache=JSON.parse(localStorage.getItem('mtr.temps')||'{}');
+  const mist=[];
+  for(let t=van;t<=tot;t+=DAY){const k=isoDag(t); if(cache[k]===undefined) mist.push(k);}
+  if(mist.length){
+    const terug=Math.ceil((Date.now()-van)/DAY);
+    const base='latitude='+S.set.lat+'&longitude='+S.set.lon+
+               '&daily=temperature_2m_mean&timezone=Europe%2FBrussels';
+    const url = terug<=90
+      ? 'https://api.open-meteo.com/v1/forecast?'+base+'&past_days='+Math.min(92,Math.max(1,terug))+'&forecast_days=1'
+      : 'https://archive-api.open-meteo.com/v1/archive?'+base+'&start_date='+isoDag(van)+'&end_date='+isoDag(tot);
+    const res=await fetch(url);
+    if(!res.ok) throw new Error('weerdienst '+res.status);
+    const j=await res.json(), dg=j&&j.daily;
+    if(!dg||!dg.time) throw new Error('geen weerdata');
+    dg.time.forEach((k,i)=>{const v=dg.temperature_2m_mean[i]; if(typeof v==='number') cache[k]=v;});
+    try{ localStorage.setItem('mtr.temps',JSON.stringify(cache)); }catch(e){}
+  }
+  const uit=[];
+  for(let t=van;t<=tot;t+=DAY){const k=isoDag(t); if(cache[k]!==undefined) uit.push({t:cache[k],maand:new Date(t).getMonth()});}
+  return uit;
+}
+
+async function weerUpdate(){
+  if(!S.set.weerOn||!S.set.gasOn||WEER.bezig) return;
+  const a=reeks('gas'); if(!a.length) return;
+  const x=a[a.length-1];
+  WEER.bezig=true;
+  try{
+    const ds=await haalDagTemps(x.from,x.to);
+    if(ds.length<3){WEER.bezig=false;return}
+    let g=0,n=0;
+    for(const d of ds){ g+=Math.max(0,BASIS-d.t); n+=Math.max(0,BASIS-NORM[d.maand]); }
+    if(!(g>0)){WEER.bezig=false;return}
+    WEER={ok:true,bezig:false,fout:false,factor:n/g,gemeten:g,normaal:n,dagen:ds.length};
+    render();
+  }catch(e){
+    WEER={ok:false,bezig:false,fout:true,factor:1,gemeten:0,normaal:0,dagen:0};
+  }
 }
 
 /* ================= zonnepanelen ================= */
@@ -734,7 +804,16 @@ function jaarRaming(k){
     return {qty:d+n+e,eenheid:'kWh',kost,deel};
   }
   if(k==='water'){ const q=x.qty/deel; return {qty:q,eenheid:'m³',kost:q*s.pWater+s.wVast,deel}; }
-  const q=x.qty/deel; return {qty:q,eenheid:'m³',kost:q*s.pGas+s.gVast,deel};
+  // Gas is verwarming plus warm water. Alleen het verwarmingsdeel hangt van het
+  // weer af, dus de weercorrectie mag niet over je douches heen.
+  const f=(k==='gas'&&WEER.ok)?WEER.factor:1;
+  let q=x.qty/deel;
+  if(f!==1&&x.days>0){
+    const basisDag=q*SEIZ.gas[6]/31;                                  // juli: vrijwel alleen warm water
+    const basis=Math.min(x.qty*0.9,basisDag*x.days);
+    q=(basis+Math.max(0,x.qty-basis)*f)/deel;
+  }
+  return {qty:q,eenheid:'m³',kost:q*s.pGas+s.gVast,deel,weer:f!==1?f:null};
 }
 const VS={elec:'vsE',gas:'vsG',water:'vsW'};
 const PERIODE={1:'per maand',3:'per kwartaal',6:'per half jaar',12:'per jaar'};
@@ -973,7 +1052,8 @@ function detailAfrek(){
      (a.korting>0?'<p class="hint" style="margin-top:12px">Je welkomstkorting geldt alleen het eerste contractjaar en wordt verrekend op je afrekening. Daarna valt ze weg, dus reken voor je tweede jaar met het hogere bedrag hierboven.</p>':'')+
      '<p class="hint" style="margin-top:12px">Je meetperiode loopt niet over een heel jaar, en gas en stroom schommelen sterk met de seizoenen. '+
      'Daarom reken ik je gemeten verbruik niet recht toe naar twaalf maanden, maar verdeel ik het over het jaar volgens een normaal Vlaams verbruikspatroon: '+
-     'veel gas in januari, bijna niets in juli. Hoe langer je meet, hoe minder die correctie nog uitmaakt.</p></div>';
+     'veel gas in januari, bijna niets in juli. Hoe langer je meet, hoe minder die correctie nog uitmaakt.</p>'+
+     weerUitleg()+'</div>';
   return h;
 }
 
@@ -1112,6 +1192,22 @@ function detailZon(){
       '<p class="hint">Lees in de SUN2000-app de <b>totale opbrengst</b> af en vul die bij je volgende meting in.</p></div>';
   }
   return h;
+}
+
+function weerUitleg(){
+  if(!S.set.weerOn||!S.set.gasOn) return '';
+  if(WEER.fout) return '<p class="hint" style="margin-top:12px">Ik kon het weer van je meetperiode niet ophalen, dus je gasraming is niet gecorrigeerd voor zachte of strenge dagen. Lukt meestal wel zodra je weer online bent.</p>';
+  if(!WEER.ok) return '';
+  const p=(WEER.factor-1)*100;
+  const zacht=p>0;
+  if(Math.abs(p)<3)
+    return '<p class="hint" style="margin-top:12px"><b>Weercorrectie:</b> je meetperiode van '+num(WEER.dagen,0)+' dagen lag dicht bij een normale winter, dus je gasraming hoeft niet bijgesteld te worden.</p>';
+  return '<p class="hint" style="margin-top:12px"><b>Weercorrectie: '+(zacht?'+':'')+num(p,0)+'% op gas.</b> '+
+    'Je gemeten '+num(WEER.dagen,0)+' dagen telden '+num(WEER.gemeten,0)+' graaddagen, terwijl diezelfde dagen normaal '+num(WEER.normaal,0)+' graaddagen opleveren. '+
+    (zacht
+      ? 'Het was dus zachter dan normaal en je stookte navenant minder. Zonder deze correctie zou je afrekening er '+num(p,0)+'% mooier uitzien dan ze wordt: ik reken je gasverbruik om naar een gemiddelde winter.'
+      : 'Het was dus strenger dan normaal. Ik reken je gasverbruik terug naar een gemiddelde winter, anders zou je afrekening er somberder uitzien dan ze wordt.')+
+    ' Gebaseerd op de KMI-normalen voor Ukkel (1991-2020), met 15 graden als stookgrens.</p>';
 }
 
 function detailPiek(){
@@ -1271,7 +1367,7 @@ function saveReading(){
     if((prev.pv??null)!==null&&r.pv!==null&&r.pv<prev.pv){toast('Omvormerstand is lager dan vorige keer');return}
   }
   S.readings=S.readings.filter(x=>x.ts!==ts); S.readings.push(r); save();
-  toast('Opgeslagen'); render(); go('nu');
+  toast('Opgeslagen'); render(); go('nu'); weerUpdate();
 }
 function delReading(ts){ S.readings=S.readings.filter(x=>x.ts!==ts); save(); renderHist(); render(); toast('Gewist'); }
 
@@ -1332,12 +1428,19 @@ function p1Plak(){
 function setMode(m){S.set.elecMode=m;fillSettings()}
 function setGas(v){S.set.gasOn=v;fillSettings()}
 function setZon(v){S.set.zonOn=v;fillSettings()}
+function setWeer(v){S.set.weerOn=v;fillSettings();if(v)weerUpdate();else{WEER={ok:false,bezig:false,fout:false,factor:1,gemeten:0,normaal:0,dagen:0};render()}}
 function fillSettings(){
   const s=S.set, t=(id,on)=>document.getElementById(id).classList.toggle('on',on);
   t('pill-dual',s.elecMode==='dual'); t('pill-single',s.elecMode!=='dual');
   t('pill-gason',s.gasOn); t('pill-gasoff',!s.gasOn);
   t('pill-zonon',s.zonOn); t('pill-zonoff',!s.zonOn);
   document.getElementById('s-zonbox').hidden=!s.zonOn;
+  t('pill-weeron',s.weerOn); t('pill-weeroff',!s.weerOn);
+  document.getElementById('s-weerbox').hidden=!s.weerOn;
+  const ws=document.getElementById('s-weerstand');
+  if(ws) ws.innerHTML = WEER.ok
+      ? 'Nu actief: <b>'+((WEER.factor-1)*100>0?'+':'')+num((WEER.factor-1)*100,0)+'%</b> op je gasraming, over '+num(WEER.dagen,0)+' gemeten dagen.'
+      : (WEER.fout?'Het weer kon niet opgehaald worden; je gasraming staat nu ongecorrigeerd.':'Nog geen correctie berekend.');
   document.getElementById('s-dual').hidden=s.elecMode!=='dual';
   document.getElementById('s-single').hidden=s.elecMode==='dual';
   document.getElementById('s-gasbox').hidden=!s.gasOn;
@@ -1346,6 +1449,7 @@ function fillSettings(){
   set('s-pdag',s.pDag);set('s-pnacht',s.pNacht);set('s-penkel',s.pEnkel);set('s-evast',s.eVast);
   set('s-cap',s.capTarief);set('s-piekterug',s.piekTerug);
   set('s-pinj',s.pInj);set('s-pvkwp',s.pvKwp);
+  set('s-lat',s.lat);set('s-lon',s.lon);
   set('s-pwater',s.pWater);set('s-wvast',s.wVast);set('s-pgas',s.pGas);set('s-gvast',s.gVast);
   set('s-vse',s.vsE);set('s-vsg',s.vsG);set('s-vsw',s.vsW);
   document.getElementById('s-vswper').value=String(s.vsWper||1);
@@ -1361,6 +1465,7 @@ function saveSettings(){
   s.pDag=g('s-pdag')??s.pDag; s.pNacht=g('s-pnacht')??s.pNacht; s.pEnkel=g('s-penkel')??s.pEnkel;
   s.eVast=g('s-evast')??s.eVast; s.capTarief=g('s-cap')??s.capTarief; s.piekTerug=g('s-piekterug')??s.piekTerug;
   s.pInj=g('s-pinj')??s.pInj; s.pvKwp=g('s-pvkwp')??s.pvKwp;
+  s.lat=g('s-lat')??s.lat; s.lon=g('s-lon')??s.lon;
   s.pWater=g('s-pwater')??s.pWater; s.wVast=g('s-wvast')??s.wVast;
   s.pGas=g('s-pgas')??s.pGas; s.gVast=g('s-gvast')??s.gVast;
   s.vsE=g('s-vse'); s.vsG=g('s-vsg'); s.vsW=g('s-vsw');
@@ -1433,7 +1538,7 @@ async function tickLive(){
 (function init(){
   document.getElementById('hdate').textContent=new Date().toLocaleDateString('nl-BE',{weekday:'long',day:'numeric',month:'long'});
   if(S.set.ip) document.getElementById('i-ip').value=S.set.ip;
-  fillSettings(); fillBackup(); render();
+  fillSettings(); fillBackup(); render(); weerUpdate();
   window.addEventListener('resize',()=>{ if(!document.getElementById('p-hist').classList.contains('on')) return; renderHist(); });
 })();
 if('serviceWorker' in navigator){
