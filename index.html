@@ -360,7 +360,7 @@ nav.tabs svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1
       <div id="s-zonbox">
         <label class="f"><span>Injectievergoeding <em>&euro; per teruggeleverde kWh</em></span><input id="s-pinj" inputmode="decimal"></label>
         <label class="f"><span>Vermogen van je installatie <em>kWp, alleen ter info</em></span><input id="s-pvkwp" inputmode="decimal"></label>
-        <p class="hint">Het Vlaamse marktgemiddelde ligt rond &euro;&nbsp;0,044 per kWh. Staat er in je contract een ander tarief, vul dat dan hier in.</p>
+        <p class="hint">Dit staat op <b>4,55&nbsp;c&euro;</b>, de jaarschatting uit je Luminus-contract (MaxxFix, injectie aan variabel tarief; BTW 0%). Het tarief op het moment van ondertekenen was 4,61&nbsp;c&euro;. Omdat het variabel is, beweegt het mee met de markt &mdash; kijk het af en toe na op je afrekening.</p>
       </div>
     </div>
 
@@ -442,7 +442,7 @@ const DEF={elecMode:'dual',pDag:0.339,pNacht:0.300,pEnkel:0.325,
            vsE:68,vsG:69,vsW:242,vsWper:3,afrekM:8,
            eEnDag:0.2128,eEnNacht:0.1738,eEnEnkel:0.1966,gEn:0.895,
            kortE:36,kortG:35,eenmE:115,eenmG:55,promoTot:'2027-08-31',
-           zonOn:false,pInj:0.044,pvKwp:4.0};
+           zonOn:false,pInj:0.0455,pvKwp:4.0};
 const SEED=[
  {ts:new Date('2026-08-31T12:00:00').getTime(),dag:210,nacht:289,enkel:null,water:6,gas:280,piek:null},
  {ts:new Date('2026-09-30T23:00:00').getTime(),dag:null,nacht:null,enkel:null,water:null,gas:null,piek:3.616},
